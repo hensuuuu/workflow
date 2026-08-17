@@ -140,6 +140,12 @@ triggers:
 
 카운터는 해당 단계가 `approved` 되는 순간 0으로 리셋한다.
 
+**조사도 1회까지다.** `reference-research` 가 카운터를 0으로 리셋하므로, 상한을 두지 않으면
+`반려 2회 → 조사 → 리셋 → 반려 2회 → 조사 → ...` 로 영원히 돈다. 그래서 `research_count` 를
+따로 세고, **이미 1 이상이면 조사를 건너뛰고 곧장 `phase='blocked'`** 로 간다.
+같은 문제로 두 번째 막혔다는 건 조사로 풀 문제가 아니라 사람이 정할 문제라는 뜻이다.
+`research_count` 는 `deploy` 가 끝날 때만 0으로 돌아간다.
+
 ## state.json 스키마
 
 ```json
@@ -149,6 +155,7 @@ triggers:
   "kind": "web" | "other",
   "phase": "planning",
   "revision_count": { "plan": 0, "code": 0 },
+  "research_count": 0,
   "last_summary_for_user": "",
   "plan": {
     "summary": "", "architecture": "", "files_to_change": [], "risks": [],
@@ -240,8 +247,8 @@ ls .pipeline/state*.json 2>/dev/null
 
 목록 출력 후 사용자 선택. 1개면 자동 선택. 선택된 파일을 읽어 `phase` 확인.
 
-읽은 state 에 `revision_count` 키가 없으면 (구버전 파일) `{"plan":0,"code":0}` 으로 채워 넣고
-진행한다. `plan.visual_impact` 가 없으면 `kind=='web'` 일 때 `true`, 아니면 `false` 로 채운다.
+읽은 state 에 `revision_count` 키가 없으면 (구버전 파일) `{"plan":0,"code":0}` 으로,
+`research_count` 가 없으면 `0` 으로 채워 넣고 진행한다. `plan.visual_impact` 가 없으면 `kind=='web'` 일 때 `true`, 아니면 `false` 로 채운다.
 
 `phase == 'blocked'` 이면 **서브에이전트를 띄우지 말고** 'blocked' 절의 처리를 따른다.
 
@@ -388,6 +395,11 @@ B가 승인한 기획을 최종 검토. 배포 관점에서 GO/NO-GO만 판정. 
 이 단계의 산출물은 두 개다. 하나는 다음 단계가 쓸 참고 자료, 다른 하나는
 **사용자(비개발자)가 읽고 판단할 수 있는 요약**이다.
 
+**진입 전 확인 — 메인 스레드가 서브에이전트를 띄우기 전에 검사한다.**
+`research_count >= 1` 이면 **조사를 띄우지 말고** `phase='blocked'` 로 바꾼 뒤,
+`blocked.question` 에 "조사를 이미 한 번 했는데 또 막혔다"는 사실과 지금까지의 반려 사유를
+정리해 사용자에게 묻는다. 같은 조사를 반복하면 무한 루프가 된다.
+
 ```
 Task(
   subagent_type="oh-my-claudecode:document-specialist",
@@ -432,6 +444,7 @@ state 파일: {state_path}
 
    전문용어를 꼭 써야 하면 괄호로 뜻을 붙여라.
 5. state.json 업데이트 (쓰기 전 정리 절차 수행):
+   - 어느 쪽이든 research_count += 1 (이 단계는 feature 당 1회까지다)
    - 쓸 만한 참고를 찾았다: reference_research.found=true, summary_for_user/sources 기록,
      revision_count 를 해당 단계만 0 으로 리셋,
      phase = 직전이 review-b-plan 이면 'planning-revision', review-b-code 면 'implementation-revision',
@@ -606,7 +619,8 @@ review_b_code.verdict가 approved인지 확인 후:
 1. 빌드 확인
 2. git add + commit (feature 이름 기반 메시지)
 3. 배포 (프로젝트 배포 방식 따름). 배포 대상이 없으면 커밋까지만 하고 그대로 기록
-4. state.json: phase='done', history에 커밋 해시 + 배포 URL 추가
+4. state.json: phase='done', revision_count={plan:0,code:0}, research_count=0,
+   history에 커밋 해시 + 배포 URL 추가
 5. 로그에 append:
    ## E - 배포 (날짜 HH:MM)
    **커밋**: {commit_hash}
